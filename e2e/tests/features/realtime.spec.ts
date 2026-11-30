@@ -29,25 +29,39 @@ test.describe("New line", () => {
     await expect(ada.presence()).toHaveText("2 here now");
     const rows = grace.page.getByRole("region", { name: "Rooms" });
     const general = rows.getByRole("link", { name: "general" });
-    await rows.getByRole("link", { name: "random" }).click();
-    await expect(ada.presence()).toHaveText("1 here now");
+    const leaveGeneral = async () => {
+      await rows.getByRole("link", { name: "random" }).click();
+      await expect(ada.presence()).toHaveText("1 here now");
+    };
+    await leaveGeneral();
 
     await ada.send("While you were away");
     await ada.send("And another");
     await expect(general).toHaveAccessibleDescription(/^Unread/);
     await general.click();
     const newLine = grace.page.getByRole("separator", { name: "New messages" });
+    const firstNew = grace.page.locator("[data-message-id]").filter({ has: newLine });
     await expect(newLine).toBeVisible();
-    await expect(grace.page.locator("[data-message-id]").filter({ has: newLine })).toContainText("While you were away");
+    await expect(firstNew).toContainText("While you were away");
 
-    // It stays while the room is open, and is gone once it's read and opened again.
+    // Opening it read it, so the next visit draws none, once Grace's sidebar has heard of the read.
+    await leaveGeneral();
+    await expect(general).not.toHaveAccessibleDescription(/^Unread/);
+    await general.click();
+    await expect(grace.message("And another")).toBeVisible();
+    await expect(newLine).toHaveCount(0);
+
+    // A line stays while the room is open, as more messages come. The test ends there: a room tells the
+    // Workspace of a message a moment after it's sent, with who is viewing the room then, so someone who
+    // leaves just after one comes can find the room unread as of it.
+    await leaveGeneral();
+    await ada.send("Back again");
+    await expect(general).toHaveAccessibleDescription(/^Unread/);
+    await general.click();
+    await expect(firstNew).toContainText("Back again");
     await ada.send("Still here");
     await expect(grace.message("Still here")).toBeVisible();
     await expect(newLine).toHaveCount(1);
-    await rows.getByRole("link", { name: "random" }).click();
-    await general.click();
-    await expect(grace.message("Still here")).toBeVisible();
-    await expect(newLine).toHaveCount(0);
   });
 });
 
@@ -182,12 +196,12 @@ test.describe("Catch up after a reconnect", () => {
     await grace.page.getByRole("button", { name: "Delete message" }).click();
     await expect(grace.message("Gone soon")).toHaveCount(0);
     await (await grace.actions("React to me")).getByRole("button", { name: "Thumbs up" }).click();
-    await expect(grace.message("React to me").getByRole("img", { name: "Grace boosted 👍" })).toBeVisible();
+    await expect(grace.message("React to me").getByRole("button", { name: "👍, 1 reaction: you" })).toBeVisible();
 
     restore();
     await expect(ada.message("Typo here")).toContainText("(edited)", { timeout: 20_000 });
     await expect(ada.message("Gone soon")).toHaveCount(0);
-    await expect(ada.message("React to me").getByRole("img", { name: "Grace boosted 👍" })).toBeVisible();
+    await expect(ada.message("React to me").getByRole("button", { name: "👍, 1 reaction: Grace" })).toBeVisible();
     // The page named the latest change it had heard of, Grace's third message.
     expect(addresses.map((address) => address.searchParams.get("since"))).toEqual([null, "3"]);
   });
