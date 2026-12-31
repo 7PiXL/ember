@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, shell, type BaseWindow, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, Menu, shell, type BaseWindow, type MenuItemConstructorOptions } from "electron";
 import type { Site } from "./sites.ts";
 
 /** What the app's menus do that's its own. */
@@ -8,17 +8,25 @@ export interface MenuActions {
   removeSite(site: Site): void;
 }
 
-const HELP = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/tree/main/apps/desktop#readme";
+const HELP = "https://github.com/NYLLON-SOFTWARE/ember/tree/main/apps/desktop#readme";
 
 const isMac = process.platform === "darwin";
 
 /**
- * The app's menus: a desktop app's own, for a browser's Reload, zoom, Back and Forward, and Sites, which
- * lists `sites` with ⌘1 to ⌘9, or Ctrl, `shown` being the one whose window is in front.
+ * The app's menus: a desktop app's own, for a browser's Reload, zoom, Back and Forward, and Servers, which
+ * lists `sites` with ⌘1 to ⌘9, or Ctrl, `shown` being the one whose window is in front. `updates` is the
+ * item for updating the app, where it updates itself, in the app's menu on a Mac and in Help elsewhere, and
+ * `errorReports` the one that turns error reports on and off, where it sends them, last in Help.
  */
-export function applicationMenu(sites: readonly Site[], shown: Site | undefined, actions: MenuActions): Menu {
+export function applicationMenu(
+  sites: readonly Site[],
+  shown: Site | undefined,
+  actions: MenuActions,
+  updates?: MenuItemConstructorOptions,
+  errorReports?: MenuItemConstructorOptions,
+): Menu {
   const template: MenuItemConstructorOptions[] = [
-    ...(isMac ? [{ role: "appMenu" as const }] : []),
+    ...(isMac ? [appMenu(updates)] : []),
     { label: "File", submenu: [{ role: "close" }, ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }])] },
     { role: "editMenu" },
     {
@@ -43,7 +51,7 @@ export function applicationMenu(sites: readonly Site[], shown: Site | undefined,
       ],
     },
     {
-      label: "Sites",
+      label: "Servers",
       submenu: [
         ...sites.map((site, index): MenuItemConstructorOptions => ({
           label: labelOf(site, sites),
@@ -53,14 +61,40 @@ export function applicationMenu(sites: readonly Site[], shown: Site | undefined,
           click: () => actions.showSite(site),
         })),
         ...(sites.length > 0 ? [{ type: "separator" as const }] : []),
-        { label: "Add Site…", click: () => actions.addSite() },
-        { label: shown ? `Remove ${labelOf(shown, sites)}…` : "Remove Site…", enabled: shown !== undefined, click: () => shown && actions.removeSite(shown) },
+        { label: "Add Server…", click: () => actions.addSite() },
+        { label: shown ? `Remove ${labelOf(shown, sites)}…` : "Remove Server…", enabled: shown !== undefined, click: () => shown && actions.removeSite(shown) },
       ],
     },
     { role: "windowMenu" },
-    { role: "help", submenu: [{ label: "Ember Desktop Help", click: () => void shell.openExternal(HELP) }] },
+    {
+      role: "help",
+      submenu: [
+        { label: "Ember Desktop Help", click: () => void shell.openExternal(HELP) },
+        ...(updates && !isMac ? [{ type: "separator" as const }, updates] : []),
+        ...(errorReports ? [{ type: "separator" as const }, errorReports] : []),
+      ],
+    },
   ];
   return Menu.buildFromTemplate(template);
+}
+
+/** A Mac's app menu, as Electron's own is, with `updates` after About. */
+function appMenu(updates: MenuItemConstructorOptions | undefined): MenuItemConstructorOptions {
+  return {
+    label: app.name,
+    submenu: [
+      { role: "about" },
+      ...(updates ? [{ type: "separator" as const }, updates] : []),
+      { type: "separator" },
+      { role: "services" },
+      { type: "separator" },
+      { role: "hide" },
+      { role: "hideOthers" },
+      { role: "unhide" },
+      { type: "separator" },
+      { role: "quit" },
+    ],
+  };
 }
 
 /** `site`'s name, with its address where another of `sites` has the same name. */

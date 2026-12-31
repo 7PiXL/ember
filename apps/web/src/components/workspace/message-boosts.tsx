@@ -2,7 +2,9 @@ import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref
 import { MAX_BOOST_LENGTH, type Boost, type Me, type Message } from "@ember/protocol";
 import { isAllEmoji } from "@ember/richtext/dom";
 import { ArrowUp, Emoji, Xmark } from "@/components/icons/iconoir";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNameOf } from "@/hooks/use-directory";
+import { useHold } from "@/hooks/use-hold";
 import { useScrollIntoView } from "@/hooks/use-scroll-into-view";
 import { pressedAlone } from "@/lib/keyboard";
 import { cn } from "@/lib/utils";
@@ -32,10 +34,22 @@ export function groupBoosts(boosts: readonly Boost[]): BoostGroup[] {
   return [...groups.values()];
 }
 
-/** How many of a reaction's boosters its chip stacks, so it's no wider for five than for three. */
-const STACKED = 3;
-
 const namesOf = new Intl.ListFormat("en-US", { type: "conjunction" });
+
+/** The most people a reaction's tooltip names: past that, it names ten and counts the others. */
+const MOST_NAMED = 11;
+
+/**
+ * Who added a reaction, as its tooltip names them: everyone, or once there are more than eleven, the
+ * first ten and how many others, so it never says "1 others".
+ */
+export function whoReacted(names: readonly string[]): string {
+  const named = names.length > MOST_NAMED ? [...names.slice(0, MOST_NAMED - 1), `${names.length - MOST_NAMED + 1} others`] : names;
+  return namesOf.format(named);
+}
+
+/** How long a mouse rests on a reaction before its tooltip shows who added it, so one passing over a row of them doesn't flash each. */
+const WHO_DELAY_MS = 300;
 
 interface Props {
   message: Message;
@@ -104,12 +118,18 @@ export function MessageBoosts({ message, me, threaded, actions, customizing, cus
       ) : (
         actions &&
         message.boosts.length > 0 && (
-          <button
-            type="button"
-            className="mt-1 grid size-9 shrink-0 cursor-pointer place-items-center rounded-full border bg-background text-[0.66em] text-foreground touch:size-11 hover:not-active:border-muted-foreground"
-            onClick={(event) => onAddBoost(event.currentTarget)}
-          >
-            <Emoji className="h-5 w-[1.3em]" />
+          // A pill the size of the reactions beside it, as Slack's Add reaction is, in a button that takes a
+          // finger's taps 44px across on touch screens. Its hit area can't spread past the pill instead, as the
+          // next message would cover it.
+          <button type="button" className="group/boost mt-1 grid shrink-0 cursor-pointer place-items-center rounded-full touch:size-11" onClick={(event) => onAddBoost(event.currentTarget)}>
+            <span
+              className={cn(
+                "grid h-6 w-[34px] place-items-center rounded-full border border-transparent bg-hover text-muted-foreground touch:h-8 touch:w-11",
+                "group-hover/boost:not-group-active/boost:border-muted-foreground group-hover/boost:not-group-active/boost:bg-background group-hover/boost:not-group-active/boost:text-foreground",
+              )}
+            >
+              <Emoji className="size-[18px]" />
+            </span>
             <span className="sr-only">Add a boost</span>
           </button>
         )
@@ -119,46 +139,73 @@ export function MessageBoosts({ message, me, threaded, actions, customizing, cus
 }
 
 /**
- * One reaction: the face of whoever added it first, with a disc stacked behind it for each of the next two,
- * then the reaction, larger when it's all emoji. The whole chip is one button, so a fingertip can't miss it: it adds
- * the reaction for you, or takes yours back once you've added it, which the chip marks. Who added it is in
- * its name, which a mouse shows too. Where nothing can be done to the message, the chip only shows.
+ * One reaction, as Slack shows it: the reaction, larger when it's all emoji, and how many people added it.
+ * The whole chip is one button, so a fingertip can't miss it: it adds the reaction for you, or takes yours
+ * back once you've added it, which the chip marks in blue. Who added it is in its name, and in a tooltip as a
+ * mouse rests on it or a finger holds it. Where nothing can be done to the message, the chip only shows.
  */
 function BoostChip({ group, me, onToggle }: { group: BoostGroup; me: Me; onToggle: (() => boolean) | null }) {
   const nameOf = useNameOf();
+  const [showingWho, setShowingWho] = useState(false);
+  // A finger holding it shows who added it, as a mouse resting on it does, which a tooltip can't do on
+  // its own on a touch screen.
+  const hold = useHold(() => setShowingWho(true));
   const mine = group.boosts.some((boost) => boost.booster.id === me.id);
   // Each booster once, though a bot may have added the reaction more than once.
   const boosters = [...new Map(group.boosts.map((boost) => [boost.booster.id, boost.booster])).values()];
   const names = boosters.map((booster) => (booster.id === me.id ? "you" : nameOf(booster)));
   const label = `${group.content}, ${boosters.length === 1 ? "1 reaction" : `${boosters.length} reactions`}: ${namesOf.format(names)}`;
+  // The tooltip's sentence starts with "You" where you added it first.
+  const who = whoReacted(boosters[0]!.id === me.id ? ["You", ...names.slice(1)] : names);
+  const emoji = isAllEmoji(group.content);
 
   return (
     <li className="mt-1 flex max-w-full">
-      <button
-        type="button"
-        aria-label={label}
-        title={label}
-        aria-pressed={onToggle ? mine : undefined}
-        // Still focusable where nothing can be done, so who reacted can be read there too.
-        aria-disabled={!onToggle || undefined}
-        onClick={() => onToggle?.()}
-        className={cn(
-          "flex max-w-full cursor-pointer items-center gap-x-[0.4ch] rounded-[4rem] border bg-background py-[0.1em] pr-[calc(0.2em+0.4ch)] pl-[0.1em] aria-disabled:cursor-default",
-          "not-aria-disabled:hover:not-active:border-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground",
-          mine && "border-link not-aria-disabled:hover:not-active:border-link",
-        )}
-      >
-        <span aria-hidden="true" className="isolate flex shrink-0">
-          <UserAvatar user={boosters[0]!} className="relative z-[2] size-[2.2ch] font-medium" />
-          {/* Whoever else added it, as blank discs fanned behind the first face, each behind and paler than the one before. */}
-          {boosters.slice(1, STACKED).map((booster, index) => (
-            <span key={booster.id} className={cn("relative -ml-[1.7ch] size-[2.2ch] rounded-full", index === 0 ? "z-[1] bg-selected-dark" : "z-0 bg-message-border")} />
-          ))}
-        </span>
-        <span aria-hidden="true" className={cn("min-w-0 leading-normal", isAllEmoji(group.content) ? "text-base" : "text-[0.8rem]")}>
-          {group.content}
-        </span>
-      </button>
+      <Tooltip open={showingWho} onOpenChange={setShowingWho} delayDuration={WHO_DELAY_MS} disableHoverableContent>
+        {/* Focus doesn't open it, so a chip that focus comes back to isn't left with it showing. */}
+        <TooltipTrigger asChild onFocus={(event) => event.preventDefault()}>
+          <button
+            type="button"
+            aria-label={label}
+            aria-pressed={onToggle ? mine : undefined}
+            // Still focusable where nothing can be done, so who reacted can be read there too.
+            aria-disabled={!onToggle || undefined}
+            {...hold.handlers}
+            // A finger leaves the button as it lifts, which would close the tooltip its hold opened.
+            onPointerLeave={(event) => {
+              if (event.pointerType === "touch") event.preventDefault();
+            }}
+            onClick={(event) => {
+              // Where a phone ends a hold with a click, it leaves the reaction be, and the tooltip showing.
+              if (hold.endedBy(event)) {
+                event.preventDefault();
+                return;
+              }
+              onToggle?.();
+            }}
+            className={cn(
+              "flex h-6 max-w-full cursor-pointer items-center gap-1 rounded-full border border-transparent bg-hover px-2 select-none [-webkit-touch-callout:none] aria-disabled:cursor-default touch:h-8 touch:px-2.5",
+              "not-aria-disabled:hover:not-active:border-muted-foreground not-aria-disabled:hover:not-active:bg-background focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground",
+              mine && "border-link bg-reacted not-aria-disabled:hover:not-active:border-link not-aria-disabled:hover:not-active:bg-reacted",
+            )}
+          >
+            <span aria-hidden="true" className={cn("min-w-0", emoji ? "text-base leading-none touch:text-lg" : "text-[0.8rem] leading-4 touch:text-sm")}>
+              {group.content}
+            </span>
+            <span aria-hidden="true" className={cn("text-xs leading-4 text-message-muted tabular-nums touch:text-[13px]", mine && "font-bold text-link")}>
+              {boosters.length}
+            </span>
+          </button>
+        </TooltipTrigger>
+        <TooltipContent className="flex max-w-60 flex-col items-center gap-1.5 py-2 text-center">
+          <span aria-hidden="true" className={cn("grid min-w-11 place-items-center rounded-md bg-background px-2 text-foreground", emoji ? "h-11 text-[1.75rem] leading-none" : "py-1 text-sm")}>
+            {group.content}
+          </span>
+          <span>
+            <strong className="font-semibold">{who}</strong> reacted with {group.content}
+          </span>
+        </TooltipContent>
+      </Tooltip>
     </li>
   );
 }
@@ -218,7 +265,8 @@ function CustomReaction({ me, fieldRef, onAdd, onCancel }: { me: Me; fieldRef?: 
           placeholder={content === "" ? "Emoji or a word" : ""}
           value={content}
           onChange={(event) => setContent(event.currentTarget.value)}
-          className="block min-w-[5ch] field-sizing-content bg-transparent text-[0.8rem] text-foreground outline-none placeholder:text-muted-foreground touch:text-base"
+          // Safari would take on the message's unselectable text where there's no mouse, and type nothing.
+          className="block min-w-[5ch] field-sizing-content bg-transparent text-[0.8rem] text-foreground outline-none select-text placeholder:text-muted-foreground touch:text-base"
         />
       </label>
       <span id={hint} hidden>
