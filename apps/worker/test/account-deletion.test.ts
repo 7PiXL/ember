@@ -110,7 +110,7 @@ async function listed(viewer: Session, userId: UserId): Promise<DirectoryUser> {
 /** What's stored of someone. */
 const stored = async (userId: UserId) =>
   ((await workspaceSql(
-    `SELECT name, email_address, password_digest, username, bio, avatar_key, avatar_variant, role, status, deleted_at, updated_at FROM users WHERE id = ?`,
+    `SELECT name, email_address, password_digest, username, bio, website, avatar_key, avatar_variant, role, status, deleted_at, updated_at FROM users WHERE id = ?`,
     userId,
   )) as Array<Record<string, string | number | null>>)[0]!;
 
@@ -177,11 +177,11 @@ describe("Delete my account", () => {
     expect(await signedIn(administrator)).toBe(true);
   });
 
-  it("leaves nothing of you but your row, deactivated and named Deleted person, without an email address, password, username, bio or avatar", async () => {
+  it("leaves nothing of you but your row, deactivated and named Deleted person, without an email address, password, username, bio, website or avatar", async () => {
     const administrator = await setUp();
     const member = await join(grace);
     await workspaceSql(
-      "UPDATE users SET username = 'amazing.grace', bio = 'Admiral', avatar_key = 'avatars/grace', avatar_variant = 'webp', assistant_model = 'some-model', role = 1 WHERE id = ?",
+      "UPDATE users SET username = 'amazing.grace', bio = 'Admiral', website = 'https://grace.example', avatar_key = 'avatars/grace', avatar_variant = 'webp', assistant_model = 'some-model', role = 1 WHERE id = ?",
       member.user.id,
     );
     await bindings.FILES!.put("avatars/grace", recordedImage("moon-thumb.jpg"));
@@ -194,6 +194,7 @@ describe("Delete my account", () => {
       password_digest: null,
       username: null,
       bio: null,
+      website: null,
       avatar_key: null,
       avatar_variant: null,
       role: 0,
@@ -203,6 +204,7 @@ describe("Delete my account", () => {
     const listing = await listed(administrator, member.user.id);
     expect(listing).toMatchObject({ id: member.user.id, name: DELETED_PERSON_NAME, bio: null, role: "member", status: "deactivated" });
     expect(listing).not.toHaveProperty("username");
+    expect(listing).not.toHaveProperty("website");
     // R2 deletes the avatar they had.
     await vi.waitFor(async () => expect(await bindings.FILES!.head("avatars/grace")).toBeNull(), { timeout: 5_000 });
     expect(await workspaceSql("SELECT object_key FROM pending_picture_deletions")).toEqual([]);
@@ -409,8 +411,13 @@ describe("What deleting your account deletes", () => {
     await setUp();
     const member = await join(grace);
     const lobby = await freshRoom("lobby");
+    await workspaceSql(
+      `INSERT INTO outside_connections (id, user_id, client_id, client_name, redirect_uri, scope, code_digest, code_challenge, code_expires_at, created_at)
+       VALUES ('claude', ?, 'an-app', 'Claude', 'https://claude.example', 'read write', 'digest', 'challenge', '2999-01-01T00:00:00.000Z', '')`,
+      member.user.id,
+    );
     // Checked just before Grace deletes her account, and slow to reach the room.
-    const sender = (await workspaceStub().outsideSender({ userId: member.user.id, scopes: ["read", "write"] }, lobby)) as OutsideSender;
+    const sender = (await workspaceStub().outsideSender({ connectionId: "claude", userId: member.user.id, scopes: ["read", "write"] }, lobby)) as OutsideSender;
     expect(sender.user.name).toBe(grace.name);
 
     await deleteGraces(member);
